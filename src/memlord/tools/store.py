@@ -29,7 +29,10 @@ async def store_memory(
         None,
         description="Name of the workspace to store into (must be a member). Omit or pass None to store as a personal memory.",
     ),
-    force: bool = Field(False, description="Skip near-duplicate check and store unconditionally."),
+    force: bool = Field(
+        False,
+        description="Skip only the near-duplicate check. Use force=true after reviewing a distinct fact as allowed by policy.",
+    ),
     expires_at: datetime | None = Field(
         None,
         description="UTC timestamp after which the memory is hidden from search and list results "
@@ -51,7 +54,8 @@ async def store_memory(
 
     name: human-readable name, unique within the workspace.
     workspace: name of the workspace to store into. Omit to store as a personal memory.
-    force: skip near-duplicate check and store unconditionally.
+    force: on a near-duplicate warning, use get_memory with the returned name and workspace.
+    Retry with force=true only for a distinct fact allowed by policy. Identical content remains idempotent.
     expires_at: optional UTC expiry; after it passes the memory is hidden from reads.
 
     Policy: call get_memory_policy first and pass its version as policy_version,

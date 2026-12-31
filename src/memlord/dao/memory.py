@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -121,7 +122,13 @@ class MemoryDao:
         dup_row = (
             (
                 await self._s.execute(
-                    select(Memory.id, distance_expr.label("distance"))
+                    select(
+                        Memory.id,
+                        Memory.name,
+                        Workspace.name.label("workspace"),
+                        distance_expr.label("distance"),
+                    )
+                    .join(Workspace, Workspace.id == Memory.workspace_id)
                     .where(
                         Memory.embedding.isnot(None),
                         Memory.workspace_id == workspace_id,
@@ -139,9 +146,14 @@ class MemoryDao:
             return
         similarity = 1.0 - dup_row["distance"]
         if similarity >= settings.dedup_threshold:
+            args = json.dumps(
+                {"name": dup_row["name"], "workspace": dup_row["workspace"]}, ensure_ascii=False
+            )
             raise ValueError(
-                f"Near-duplicate found (id={dup_row['id']}, similarity={round(similarity, 4):.4f}). "
-                f"Review with get_memory({dup_row['id']}). Pass force=True to store anyway."
+                f"Near-duplicate found (id={dup_row['id']}, similarity={similarity:.4f}). "
+                f"Review with get_memory using these arguments: {args}. "
+                "Only if this is a distinct fact and policy permits, retry store_memory "
+                "with force=true. This skips only the near-duplicate check."
             )
 
     async def get_id_by_name(self, name: str, workspace_id: int | None = None) -> int | None:

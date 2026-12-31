@@ -1,5 +1,7 @@
 """Full MCP tool pipeline: list_workspaces → policy → store → get → update → search → delete."""
 
+import json
+
 import pytest
 from fastmcp.exceptions import ToolError
 
@@ -98,3 +100,34 @@ async def test_pipeline(mcp_client, session, user_id):
 
     with pytest.raises(ToolError):
         await mcp_client.call_tool("get_memory", {"name": mid})
+
+
+async def test_near_duplicate_review_and_retry(mcp_client):
+    call = mcp_client.call_tool
+    workspace = '设备 "A"'
+    await call("create_workspace", {"name": workspace, "default_search": False})
+    first = {
+        "name": '上海 "设备"\\1',
+        "workspace": workspace,
+        "content": "上海办公室的无线电设备本周四下午三点安排例行检查。",
+        "memory_type": "fact",
+        "source": "test",
+        "policy_version": 1,
+    }
+    await call("store_memory", first)
+    second = {**first, "name": "北京设备", "content": first["content"].replace("上海", "北京")}
+    with pytest.raises(ToolError, match="Near-duplicate found") as exc:
+        await call("store_memory", second)
+
+    message = str(exc.value)
+    assert "force=true" in message
+    assert "get_memory" in message
+    assert first["content"] not in message
+    args, _ = json.JSONDecoder().raw_decode(message[message.index("{") :])
+    assert args == {"name": first["name"], "workspace": workspace}
+    assert (await call("get_memory", args)).data.content == first["content"]
+    assert (await call("list_memories", {"workspace": workspace})).data.total == 1
+    retry = {**second, "force": True}
+    assert (await call("store_memory", retry)).data.created
+    same = (await call("store_memory", {**retry, "name": "副本"})).data
+    assert not same.created and same.name == second["name"]
