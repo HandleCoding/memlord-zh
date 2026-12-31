@@ -11,9 +11,13 @@
 
 from __future__ import annotations
 
-import logging
 import re
+from collections import Counter, deque
 from datetime import datetime
+from functools import lru_cache
+from math import ceil
+from statistics import median
+from time import perf_counter
 
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import Float, bindparam, cast, func, literal, or_, select, text
@@ -21,14 +25,52 @@ from sqlalchemy.dialects.postgresql import TSQUERY
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from memlord.config import LOCAL_EMBEDDING_DIM, settings
-from memlord.embeddings import embed_local, embed_remote
-from memlord.filters import not_expired
+from memlord.embeddings import embed_local, try_remote
+from memlord.filters import current_embedding, not_expired
 from memlord.models import Memory, MemoryTag, Tag
 from memlord.models.workspace import Workspace
 from memlord.schemas import MemoryType, SearchResult
+from memlord.utils.dt import utcnow
 
 TS_CONFIG = "chinese"
-logger = logging.getLogger(__name__)
+
+
+@lru_cache(maxsize=256)
+def _history(user_id: int):
+    return deque(maxlen=200)
+
+
+def diagnostics(user_id: int) -> dict:
+    samples = list(_history(user_id))
+    paths = Counter(row[1] for row in samples)
+    failures = {
+        key: n for key, n in paths.items() if key not in {"local", "remote", "candidate", "empty"}
+    }
+
+    def timing(values):
+        ordered = sorted(x for x in values if x is not None)
+        if not ordered:
+            return None
+        return {
+            "p50": round(median(ordered), 1),
+            "p95": round(ordered[ceil(len(ordered) * 0.95) - 1], 1),
+        }
+
+    return {
+        "model": settings.embedding_model if settings.remote_embedding_configured else None,
+        "read_remote": settings.remote_embedding_configured and settings.embedding_read_remote,
+        "path": samples[-1][1] if samples else "unused",
+        "last_success": next((t for t, path, _, _ in reversed(samples) if path == "remote"), None),
+        "last_reason": next(
+            (path for _, path, _, _ in reversed(samples) if path in failures), None
+        ),
+        "samples": len(samples),
+        "fallbacks": sum(failures.values()),
+        "reasons": failures,
+        "total_ms": timing(x[2] for x in samples),
+        "remote_ms": timing(x[3] for x in samples),
+    }
+
 
 SNIPPET_LEN = 160
 
@@ -131,7 +173,11 @@ async def hybrid_search(
     date_from: datetime | None = None,
     date_to: datetime | None = None,
     memory_type: str | None = None,
+    user_id: int | None = None,
 ) -> list[SearchResult]:
+    started = perf_counter()
+    if not workspace_ids:
+        return []
     req = limit or settings.default_limit
     n = max(req * 4, settings.candidate_pool_min)
     k = settings.rrf_k
@@ -209,37 +255,30 @@ async def hybrid_search(
         )
         name_rows = (await session.execute(name_q)).fetchall()
 
-    # Vector KNN via pgvector cosine distance.
-    # Prefer remote embeddings when configured, the query remote call succeeds,
-    # and enough candidate memories already have embedding_remote populated.
-    emb_col = Memory.embedding
-    vec_dim = LOCAL_EMBEDDING_DIM
-    vector: list[float] | None = None
-    using_remote_vec = False
-
+    vector = None
+    path = "local"
+    remote_ms = None
     if settings.remote_embedding_configured:
-        total = await session.scalar(select(func.count()).select_from(Memory).where(*conditions))
-        remote_n = await session.scalar(
-            select(func.count())
-            .select_from(Memory)
-            .where(Memory.embedding_remote.isnot(None), *conditions)
-        )
-        coverage = (remote_n / total) if total else 0.0
-        if coverage >= settings.embedding_remote_min_coverage:
-            try:
-                vector = await embed_remote(query)
-                emb_col = Memory.embedding_remote
-                vec_dim = settings.embedding_dim
-                using_remote_vec = True
-            except Exception as exc:
-                logger.warning("remote query embedding failed, falling back to local: %s", exc)
-
+        path = "candidate"
+        if settings.embedding_read_remote:
+            total, ready = (
+                await session.execute(
+                    select(func.count(), func.count().filter(current_embedding()))
+                    .select_from(Memory)
+                    .where(*conditions)
+                )
+            ).one()
+            path = "incomplete" if total else "empty"
+            if total and ready == total:
+                request_start = perf_counter()
+                vector, error = await try_remote(query)
+                remote_ms = (perf_counter() - request_start) * 1000
+                path = error or "remote"
+    using_remote_vec = vector is not None
     if vector is None:
         vector = await embed_local(query)
-        emb_col = Memory.embedding
-        vec_dim = LOCAL_EMBEDDING_DIM
-        using_remote_vec = False
-
+    emb_col = Memory.embedding_candidate if using_remote_vec else Memory.embedding
+    vec_dim = settings.embedding_dim if using_remote_vec else LOCAL_EMBEDDING_DIM
     vec_param = bindparam("vec", type_=Vector(vec_dim))
     distance = emb_col.op("<=>", return_type=Float)(vec_param).label("distance")
     vec_rank = func.row_number().over(order_by=distance).label("vec_rank")
@@ -247,7 +286,7 @@ async def hybrid_search(
     vec_q = (
         select(*cols, distance, vec_rank)
         .join(Workspace, Memory.workspace_id == Workspace.id)
-        .where(emb_col.isnot(None), *conditions)
+        .where(current_embedding() if using_remote_vec else emb_col.isnot(None), *conditions)
         .order_by(distance)
         .limit(n)
     )
@@ -340,4 +379,8 @@ async def hybrid_search(
         )
 
     scored.sort(key=lambda r: r.rrf_score, reverse=True)
+    if user_id is not None:
+        _history(user_id).append(
+            (utcnow().isoformat() + "Z", path, (perf_counter() - started) * 1000, remote_ms)
+        )
     return scored[:req]

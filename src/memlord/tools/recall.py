@@ -66,6 +66,7 @@ async def recall_memory(
         s,
         query=semantic_query,
         workspace_ids=workspace_ids,
+        user_id=uid,
         limit=n_results,
         similarity_threshold=0.0,
         date_from=date_from,

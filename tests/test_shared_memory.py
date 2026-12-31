@@ -1,5 +1,6 @@
 from datetime import timedelta
 
+import pyotp
 import pytest
 from fastmcp.exceptions import ToolError
 from sqlalchemy import select, update
@@ -7,6 +8,7 @@ from sqlalchemy import select, update
 from memlord.dao import MemoryDao, PolicyDao
 from memlord.dao.user import UserDao
 from memlord.dao.workspace import WorkspaceDao
+from memlord.models import User
 from memlord.models.workspace_policy import PolicyDraft
 from memlord.schemas import MemoryType
 from memlord.utils.dt import utcnow
@@ -153,3 +155,33 @@ async def test_failed_creation_and_expired_draft(
     assert (await api_client.get(url + "/drafts")).json() == []
     assert (await session.scalar(select(PolicyDraft))).body is None
     assert (await PolicyDao(session, user_id).get(workspace_id)).version == 1
+
+
+async def test_web_duplicate_names(api_client):
+    first = await api_client.post(
+        "/api/workspaces", json={"name": "existing", "default_search": False}
+    )
+    assert first.json()["default_search"] is False
+    second = await api_client.post("/api/workspaces", json={"name": "rename-me"})
+    url = f"/api/workspaces/{second.json()['id']}/rename"
+    assert (await api_client.put(url, json={"name": "existing"})).status_code == 409
+
+
+async def test_draft_totp(session, user_id, workspace_id, api_client):
+    secret = pyotp.random_base32()
+    await session.execute(update(User).where(User.id == user_id).values(totp_secret=secret))
+    receipt = await PolicyDao(session, user_id).propose(workspace_id, 1, "完整正文", "测试")
+    payload = {
+        "draft_id": receipt.id,
+        "body": "完整正文",
+        "expected_version": 1,
+        "current_password": "test-password",
+    }
+    url = f"/api/workspaces/{workspace_id}/policy"
+    assert (await api_client.put(url, json=payload)).status_code == 403
+    assert (
+        await api_client.put(url, json={**payload, "totp_code": pyotp.TOTP(secret).now()})
+    ).status_code == 200
+    api_client.cookies.clear()
+    assert (await api_client.get(url + "/drafts")).status_code == 307
+    assert (await api_client.get("/api/search/diagnostics")).status_code == 307

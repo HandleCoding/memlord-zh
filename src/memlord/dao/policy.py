@@ -176,7 +176,7 @@ class PolicyDao:
         if not body.strip() or not reason.strip():
             raise ValueError("Provide the full policy and reason")
         await self.check_write(workspace_id, expected_version)
-        await self.expire_drafts()
+        await self.expire_drafts(workspace_id)
         draft_id = await self._s.scalar(
             insert(PolicyDraft)
             .values(
@@ -195,17 +195,21 @@ class PolicyDao:
             review_url=f"{settings.base_url.rstrip('/')}/ui/workspaces/{workspace_id}?draft={draft_id}",
         )
 
-    async def expire_drafts(self) -> None:
+    async def expire_drafts(self, workspace_id: int) -> None:
         await self._s.execute(
             update(PolicyDraft)
-            .where(PolicyDraft.status == "pending", PolicyDraft.expires_at <= utcnow())
+            .where(
+                PolicyDraft.workspace_id == workspace_id,
+                PolicyDraft.status == "pending",
+                PolicyDraft.expires_at <= utcnow(),
+            )
             .values(status="expired", body=None, reason=None)
         )
 
     async def pending(self, workspace_id: int) -> list[dict]:
         if await self._ws_dao.get_role(workspace_id, self._uid) != WorkspaceRole.owner:
             raise PermissionError("Owner required")
-        await self.expire_drafts()
+        await self.expire_drafts(workspace_id)
         current = await self.get(workspace_id)
         drafts = await self._s.scalars(
             select(PolicyDraft)

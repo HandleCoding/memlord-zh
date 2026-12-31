@@ -259,6 +259,7 @@ function workspaceDetailPage(workspaceId, totpEnabled) {
         },
 
         async rename() {
+            if (!confirm('改名后旧名称将失效，请同步更新调用该名称的客户端和自动化。确认改名？')) return;
             const r = await fetch('/api/workspaces/' + workspaceId + '/rename', {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },

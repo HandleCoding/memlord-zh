@@ -53,9 +53,9 @@ async def create_workspace(
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     except IntegrityError as e:
-        raise HTTPException(
-            status_code=409, detail=f"A workspace named '{name}' already exists"
-        ) from e
+        if e.orig.sqlstate != "23505":
+            raise
+        raise HTTPException(409, "Workspace name unavailable") from e
 
 
 @router.post("/join/{token}")
@@ -115,6 +115,10 @@ async def rename_workspace(
         raise HTTPException(status_code=400, detail="Cannot rename a personal workspace")
     try:
         await dao.rename(workspace_id=workspace_id, name=name)
+    except IntegrityError as e:
+        if e.orig.sqlstate != "23505":
+            raise
+        raise HTTPException(409, "Workspace name unavailable") from e
     except ValueError as e:
         raise HTTPException(status_code=403, detail=str(e)) from e
     ws = await dao.get_by_id_for_user(workspace_id)

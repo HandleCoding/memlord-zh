@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from functools import cache
 
@@ -29,6 +30,7 @@ class EmbedPair:
 
     local: list[float]
     remote: list[float] | None
+    error: str | None = None
 
     @property
     def used_remote(self) -> bool:
@@ -119,6 +121,22 @@ def _embeddings_url() -> str:
     return f"{base}/embeddings"
 
 
+_client: httpx.AsyncClient | None = None
+
+
+@asynccontextmanager
+async def embedding_pool():
+    global _client
+    async with httpx.AsyncClient(
+        timeout=settings.embedding_timeout, limits=httpx.Limits(keepalive_expiry=60)
+    ) as client:
+        _client = client
+        try:
+            yield
+        finally:
+            _client = None
+
+
 async def embed_remote(text: str) -> list[float]:
     """Call an OpenAI-compatible embeddings API. Raises on failure."""
     if not settings.remote_embedding_configured:
@@ -134,54 +152,61 @@ async def embed_remote(text: str) -> list[float]:
         "encoding_format": "float",
     }
     url = _embeddings_url()
-    timeout = httpx.Timeout(settings.embedding_timeout)
-    last_err: Exception | None = None
-    attempts = settings.embedding_retries + 1
+    connection = (
+        nullcontext(_client)
+        if _client is not None
+        else httpx.AsyncClient(timeout=settings.embedding_timeout)
+    )
+    async with asyncio.timeout(settings.embedding_timeout), connection as client:
+        resp = await client.post(url, headers=headers, json=payload)
+        resp.raise_for_status()
+        data = resp.json()
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("data"), list)
+        or len(data["data"]) != 1
+    ):
+        raise RuntimeError("Invalid embedding response")
+    item = data["data"][0]
+    vec = item.get("embedding") if isinstance(item, dict) else None
+    if not isinstance(vec, list) or len(vec) != settings.embedding_dim:
+        raise RuntimeError("remote embedding dim mismatch")
+    if not all(type(x) in (int, float) for x in vec):
+        raise RuntimeError("Invalid vector elements")
+    arr = np.asarray(vec, dtype=np.float32)
+    norm = np.linalg.norm(arr)
+    if not np.isfinite(norm) or norm == 0:
+        raise RuntimeError("Invalid vector norm")
+    return (arr / norm).tolist()
 
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        for attempt in range(attempts):
-            try:
-                resp = await client.post(url, headers=headers, json=payload)
-                resp.raise_for_status()
-                data = resp.json()
-                items = data.get("data") or []
-                if not items or "embedding" not in items[0]:
-                    raise RuntimeError("remote embeddings response missing data[0].embedding")
-                vec = items[0]["embedding"]
-                if not isinstance(vec, list) or not vec:
-                    raise RuntimeError("remote embedding is empty")
-                if len(vec) != settings.embedding_dim:
-                    raise RuntimeError(
-                        f"remote embedding dim mismatch: got {len(vec)}, "
-                        f"expected MEMLORD_EMBEDDING_DIM={settings.embedding_dim}"
-                    )
-                # L2-normalize for cosine distance consistency with local vectors
-                arr = np.asarray(vec, dtype=np.float32)
-                arr /= np.linalg.norm(arr).clip(min=1e-9)
-                return arr.tolist()
-            except Exception as exc:
-                last_err = exc
-                if attempt + 1 < attempts:
-                    await asyncio.sleep(0.2 * (attempt + 1))
-                    continue
-                break
 
-    assert last_err is not None
-    raise last_err
+async def try_remote(text: str) -> tuple[list[float] | None, str | None]:
+    try:
+        return await embed_remote(text), None
+    except httpx.HTTPStatusError as exc:
+        code = f"http_{exc.response.status_code}"
+        if (
+            exc.response.status_code == 400
+            and "exceeding max" in exc.response.text
+            and "tokens" in exc.response.text
+        ):
+            code = "input_too_long"
+    except (TimeoutError, httpx.TimeoutException):
+        code = "timeout"
+    except httpx.RequestError:
+        code = "network"
+    except (RuntimeError, ValueError, OverflowError):
+        code = "invalid_response"
+    logger.warning("Remote embedding unavailable (%s)", code)
+    return None, code
 
 
 async def embed_pair(text: str) -> EmbedPair:
-    """Always compute local; try remote when configured, else remote=None."""
     local = await embed_local(text)
     if not settings.remote_embedding_configured:
         return EmbedPair(local=local, remote=None)
-    try:
-        remote = await embed_remote(text)
-        return EmbedPair(local=local, remote=remote)
-    except Exception as exc:
-        # Never log the API key; exception message from httpx may include URL only.
-        logger.warning("remote embedding failed, falling back to local only: %s", exc)
-        return EmbedPair(local=local, remote=None)
+    remote, error = await try_remote(text)
+    return EmbedPair(local=local, remote=remote, error=error)
 
 
 async def embed(text: str) -> list[float]:
@@ -196,5 +221,7 @@ __all__ = [
     "embed",
     "embed_local",
     "embed_pair",
+    "embedding_pool",
     "embed_remote",
+    "try_remote",
 ]

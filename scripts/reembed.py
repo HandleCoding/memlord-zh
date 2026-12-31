@@ -1,46 +1,37 @@
-"""Re-embed all memories after changing the embedding model / enabling remote.
-
-Always refreshes the local 384-d ONNX embedding. When remote embedding is
-configured (MEMLORD_EMBEDDING_PROVIDER=openai_compatible), also refreshes
-embedding_remote; on remote failure that row keeps embedding_remote as NULL
-(or leaves the previous value only if you skip the update — this script sets
-it to whatever embed_pair returns, which is None on failure).
-
-Run after downloading the local model:
-    uv run python scripts/download_model.py
-    uv run python scripts/reembed.py
-"""
-
 import asyncio
+from collections import Counter
 
-import sqlalchemy as sa
+from sqlalchemy import select
 
+from memlord.config import settings
+from memlord.dao import MemoryDao
 from memlord.db import session
-from memlord.embeddings import embed_pair
+from memlord.embeddings import embedding_pool
+from memlord.filters import current_embedding, not_expired
 from memlord.models import Memory
 
 
 async def main() -> None:
+    query = select(Memory.id, Memory.created_by).where(not_expired()).order_by(Memory.id)
+    if settings.remote_embedding_configured:
+        query = query.where(~current_embedding())
     async with session() as s:
-        rows = (await s.execute(sa.select(Memory.id, Memory.content))).fetchall()
+        rows = (await s.execute(query)).all()
 
-    print(f"Re-embedding {len(rows)} memories...")
-
-    remote_ok = 0
-    async with session() as s:
-        for i, (memory_id, content) in enumerate(rows, 1):
-            pair = await embed_pair(content)
-            await s.execute(
-                sa.update(Memory)
-                .where(Memory.id == memory_id)
-                .values(embedding=pair.local, embedding_remote=pair.remote)
-            )
-            if pair.used_remote:
-                remote_ok += 1
-            flag = "remote" if pair.used_remote else "local-only"
-            print(f"  [{i}/{len(rows)}] id={memory_id} ({flag})")
-
-    print(f"Done. remote_ok={remote_ok}/{len(rows)}")
+    counts = Counter()
+    async with embedding_pool():
+        for mid, creator in rows:
+            async with session() as s:
+                status = await MemoryDao(s, creator).reembed(mid)
+            counts[status] += 1
+            if status not in {"ready", "current", "skipped"}:
+                print(f"id={mid} {status}", flush=True)
+            if status in {"http_401", "http_402", "http_403"}:
+                break
+    print(f"eligible={len(rows)} results={dict(counts)}")
+    if counts.keys() - {"ready", "current", "skipped"}:
+        raise SystemExit(1)
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())

@@ -37,6 +37,7 @@ async def retrieve_memory(
         s,
         query=query,
         workspace_ids=workspace_ids,
+        user_id=uid,
         limit=limit,
         similarity_threshold=similarity_threshold,
         memory_type=memory_type,

@@ -99,10 +99,15 @@ class WorkspaceDao:
 
     async def get_personal(self) -> WorkspaceInfo:
         """Return the personal workspace for self._uid. Raises if not found."""
-        ws = await self.get_by_name(f"__personal_{self._uid}__")
-        if ws is None or not ws.is_personal:
+        rows = await self._s.execute(
+            self._directory().where(
+                Workspace.created_by == self._uid, Workspace.is_personal.is_(True)
+            )
+        )
+        row = rows.mappings().one_or_none()
+        if row is None:
             raise ValueError(f"Personal workspace not found for user {self._uid}")
-        return ws
+        return WorkspaceInfo(**row)
 
     async def can_write(self, workspace_id: int) -> bool:
         """True if self._uid has owner or editor role in the workspace."""

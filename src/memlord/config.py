@@ -6,7 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Local ONNX paraphrase-multilingual-MiniLM-L12-v2
 LOCAL_EMBEDDING_DIM = 384
-# Fixed pgvector column size for memories.embedding_remote.
+# Fixed pgvector column size for memories.embedding_candidate.
 # Changing this requires a new Alembic migration.
 REMOTE_EMBEDDING_DIM = 1024
 
@@ -66,15 +66,12 @@ class Settings(BaseSettings):
     # openai_compatible and fill base_url / api_key / model to enable remote.
     # Local 384-d vectors are always written; remote is best-effort with fallback.
     embedding_provider: Literal["local", "openai_compatible"] = "local"
-    embedding_base_url: str | None = None  # e.g. https://api.siliconflow.cn/v1
+    embedding_base_url: str | None = None  # e.g. https://litellm.example.com/v1
     embedding_api_key: str | None = None
-    embedding_model: str | None = None  # e.g. BAAI/bge-m3
+    embedding_model: str | None = None  # e.g. mistral-embed
     embedding_dim: int = REMOTE_EMBEDDING_DIM
     embedding_timeout: float = Field(10.0, gt=0)
-    embedding_retries: int = Field(2, ge=0)
-    # Use remote column for vector search only when this fraction of candidate
-    # memories already have embedding_remote populated.
-    embedding_remote_min_coverage: float = Field(0.5, ge=0.0, le=1.0)
+    embedding_read_remote: bool = False
 
     @property
     def remote_embedding_configured(self) -> bool:
@@ -101,7 +98,7 @@ class Settings(BaseSettings):
         if self.embedding_dim != REMOTE_EMBEDDING_DIM:
             raise ValueError(
                 f"MEMLORD_EMBEDDING_DIM must be {REMOTE_EMBEDDING_DIM} "
-                f"(matches memories.embedding_remote); got {self.embedding_dim}"
+                f"(matches memories.embedding_candidate); got {self.embedding_dim}"
             )
         return self
 

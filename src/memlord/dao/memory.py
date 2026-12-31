@@ -11,8 +11,8 @@ from sqlalchemy.orm import aliased
 from memlord.config import settings
 from memlord.dao.policy import PolicyDao, PolicyError, require_or_log
 from memlord.dao.workspace import WorkspaceDao
-from memlord.embeddings import embed_pair
-from memlord.filters import not_expired
+from memlord.embeddings import EmbedPair, embed_pair
+from memlord.filters import INPUT_VERSION, current_embedding, not_expired
 from memlord.models import Memory, MemoryTag, Tag
 from memlord.models.memory import content_sha256
 from memlord.models.workspace import Workspace
@@ -23,7 +23,30 @@ _UNSET: Any = object()
 
 
 def _embed_text(content: str, tags: set[str]) -> str:
+    tags = {t.strip().lower() for t in tags if t.strip()}
     return f"{content} {' '.join(sorted(tags))}" if tags else content
+
+
+def _candidate_values(pair: EmbedPair, revision) -> dict:
+    values = {
+        "embedding_error": pair.error,
+        "embedding_error_model": settings.embedding_model if pair.error else None,
+    }
+    if pair.used_remote:
+        values.update(
+            embedding_candidate=pair.remote,
+            embedding_model=settings.embedding_model,
+            embedding_input_version=INPUT_VERSION,
+            embedding_revision=revision,
+        )
+    return values
+
+
+def _carry_revision():
+    return sa.case(
+        (Memory.embedding_revision == Memory.revision, Memory.revision + 1),
+        else_=Memory.embedding_revision,
+    )
 
 
 class MemoryDao:
@@ -32,6 +55,35 @@ class MemoryDao:
         self._uid = uid
         self._ws_dao = WorkspaceDao(s, uid)
         self._policy = PolicyDao(s, uid)
+
+    async def reembed(self, memory_id: int) -> str:
+        row = (
+            await self._s.execute(
+                select(Memory.content, Memory.revision, current_embedding().label("ready")).where(
+                    Memory.id == memory_id, Memory.created_by == self._uid, not_expired()
+                )
+            )
+        ).one_or_none()
+        if row is None:
+            return "skipped"
+        if settings.remote_embedding_configured and row.ready:
+            return "current"
+        tags = await self._fetch_tag_names(memory_id)
+        pair = await embed_pair(_embed_text(row.content, tags))
+        values = (
+            _candidate_values(pair, row.revision)
+            if settings.remote_embedding_configured
+            else {"embedding": pair.local}
+        )
+        written = await self._s.scalar(
+            update(Memory)
+            .where(Memory.id == memory_id, Memory.revision == row.revision, not_expired())
+            .values(**values)
+            .returning(Memory.id)
+        )
+        if written is None:
+            return "changed"
+        return pair.error or "ready"
 
     async def _upsert_tags(self, memory_id: int, tags: set[str]) -> None:
         for tag_name in tags:
@@ -158,7 +210,7 @@ class MemoryDao:
                 memory_type=MemoryType(memory_type),
                 extra_data=metadata or {},
                 embedding=pair.local,
-                embedding_remote=pair.remote,
+                **_candidate_values(pair, 1),
                 created_by=self._uid,
                 workspace_id=workspace_id,
                 name=name,
@@ -233,7 +285,9 @@ class MemoryDao:
                 values["content_hash"] = content_sha256(content)
             pair = await embed_pair(_embed_text(new_content, new_tags))
             values["embedding"] = pair.local
-            values["embedding_remote"] = pair.remote
+            values.update(_candidate_values(pair, Memory.revision + 1))
+        else:
+            values["embedding_revision"] = _carry_revision()
 
         q = update(Memory).where(Memory.id == memory_id, Memory.workspace_id == workspace_id)
         if expected_revision is not None:
@@ -395,9 +449,11 @@ class MemoryDao:
         if expected_revision is not None:
             q = q.where(Memory.revision == expected_revision)
         revision = await self._s.scalar(
-            q.values(workspace_id=to_workspace_id, revision=Memory.revision + 1).returning(
-                Memory.revision
-            )
+            q.values(
+                workspace_id=to_workspace_id,
+                revision=Memory.revision + 1,
+                embedding_revision=_carry_revision(),
+            ).returning(Memory.revision)
         )
         if revision is None:
             raise PolicyError(

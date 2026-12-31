@@ -45,6 +45,7 @@ async def test_new_workspaces_get_default_policy(session, user_id, workspace_id)
     personal = await dao.get(workspace_id)
     assert personal.version == 1
     assert personal.body == DEFAULT_POLICY_BODY
+    assert "逐次获得明确确认" in personal.body
     assert personal.structured.forbid_credentials is True
     assert personal.enforced is True
 
