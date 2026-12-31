@@ -8,6 +8,7 @@ from memlord.dao import PolicyDao
 from memlord.dao.workspace import WorkspaceDao
 from memlord.db import MCPSessionDep
 from memlord.schemas import PolicyInfo
+from memlord.schemas.policy import DraftReceipt
 
 mcp = FastMCP()
 
@@ -41,3 +42,19 @@ async def get_memory_policy(
     else:
         ws = await ws_dao.get_personal()
     return await PolicyDao(s, uid).get(ws.id)
+
+
+@mcp.tool(annotations=ToolAnnotations(destructiveHint=False))
+async def update_memory_policy(
+    workspace_id: int,
+    expected_version: int,
+    body: str,
+    reason: str,
+    s: AsyncSession = MCPSessionDep,
+    uid: int = MCPUserDep,
+) -> DraftReceipt:
+    """Submit a pending owner proposal on explicit request after reading get_memory_policy.
+    Supply the full proposed text. Show the reason and review_url to the user.
+    Only the owner can publish in the web UI. Never ask for a password or 2FA code.
+    """
+    return await PolicyDao(s, uid).propose(workspace_id, expected_version, body, reason)

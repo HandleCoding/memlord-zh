@@ -27,6 +27,8 @@
                       placeholder="What is this workspace for? What kind of memories go here?"
                       x-model="description"></textarea>
         </div>
+        <label><input type="checkbox" x-model="defaultSearch"> 加入我的默认检索</label>
+        <p class="form-hint">日志、测试或临时工作区建议取消勾选，仍可按名称查找。</p>
         <div class="form-actions">
             <button type="submit" class="btn btn-primary">Create</button>
             <a href="/ui/workspaces" class="btn btn-ghost">Cancel</a>
@@ -39,14 +41,14 @@ function newWorkspacePage() {
     return {
         name: '',
         description: '',
-        error: '',
+        defaultSearch: true, error: '',
 
         async submit() {
             this.error = '';
             const r = await fetch('/api/workspaces', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name: this.name.trim(), description: this.description.trim() || null }),
+                body: JSON.stringify({ default_search: this.defaultSearch, name: this.name.trim(), description: this.description.trim() || null }),
             });
             if (r.ok) {
                 const ws = await r.json();

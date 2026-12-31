@@ -29,21 +29,15 @@ async def retrieve_memory(
     """Hybrid semantic + full-text search (Chinese-aware). Returns names, metadata and a
     ~160-char snippet around the first matched term.
 
-    Use get_memory(name=...) to fetch full content of a specific result.
-    Pass workspace=<name> to search only within a specific workspace.
+    Use get_memory(name=..., workspace=result.workspace) to fetch full content of a specific result.
+    Omit workspace for your default search scope. Pass workspace=<name> to search only within a specific workspace.
     """
-    ws_dao = WorkspaceDao(s, uid)
-    if workspace is not None:
-        ws = await ws_dao.get_by_name(workspace)
-        if ws is None:
-            raise ValueError(f"Workspace {workspace!r} not found")
-        workspace_ids = [ws.id]
-    else:
-        workspace_ids = await ws_dao.get_accessible_workspace_ids()
+    workspace_ids = await WorkspaceDao(s, uid).search_ids(workspace)
     results = await hybrid_search(
         s,
         query=query,
         workspace_ids=workspace_ids,
+        user_id=uid,
         limit=limit,
         similarity_threshold=similarity_threshold,
         memory_type=memory_type,

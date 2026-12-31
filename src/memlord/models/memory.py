@@ -37,9 +37,14 @@ class Memory(Base):
     )
     # Always populated: local ONNX paraphrase-multilingual-MiniLM-L12-v2 (384-d).
     embedding = sa.Column(Vector(384), nullable=True)
-    # Optional remote embedding (e.g. BAAI/bge-m3 via SiliconFlow). Dimension is
-    # fixed at REMOTE_EMBEDDING_DIM; changing it requires a new migration.
+    # 旧镜像读取此列。新模型只写独立列，避免混用同维度的不同向量。
     embedding_remote = sa.Column(Vector(REMOTE_EMBEDDING_DIM), nullable=True)
+    embedding_candidate = sa.Column(Vector(REMOTE_EMBEDDING_DIM))
+    embedding_model = sa.Column(sa.Text)
+    embedding_input_version = sa.Column(sa.Integer)
+    embedding_revision = sa.Column(sa.Integer)
+    embedding_error = sa.Column(sa.Text)
+    embedding_error_model = sa.Column(sa.Text)
     search_vector = sa.Column(
         TSVECTOR,
         sa.Computed(

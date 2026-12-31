@@ -34,6 +34,7 @@ _COLS = (
 async def search_by_tag(
     tags: set[str],
     operation: Literal["AND", "OR"] = "AND",
+    workspace: str | None = None,
     s: AsyncSession = MCPSessionDep,  # type: ignore[assignment]
     uid: int = MCPUserDep,  # type: ignore[assignment]
 ) -> MemoryPage:
@@ -43,12 +44,13 @@ async def search_by_tag(
     operation="OR": memory must have AT LEAST ONE of the specified tags.
     Tags are case-insensitive. Use retrieve_memory() for semantic/text search
     or list_memories(tag=...) to browse a single tag with pagination.
+    Omit workspace for your default scope or specify one accessible name.
     """
     normalized = [t.lower().strip() for t in tags if t.strip()]
     if not normalized:
         return MemoryPage()
 
-    workspace_ids = await WorkspaceDao(s, uid).get_accessible_workspace_ids()
+    workspace_ids = await WorkspaceDao(s, uid).search_ids(workspace)
 
     if operation == "AND":
         matching_count = (

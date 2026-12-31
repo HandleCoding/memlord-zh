@@ -2,7 +2,7 @@
 {% block title %}Workspaces — Memlord{% endblock %}
 {% block content %}
 
-<div x-data="workspacesPage()" x-init="init()">
+<div x-data="workspacesPage()">
 
     <div class="page-header">
         <h1 class="page-title">Workspaces</h1>
@@ -11,14 +11,37 @@
 
     <div x-show="loading" style="text-align:center;padding:3rem;color:var(--text-4)">Loading…</div>
 
+    <template x-if="stats">
+        <div class="detail-card">
+            <h2 class="section-title">检索诊断</h2>
+            <p>本地 MiniLM · 远端 <strong x-text="stats.model || '未配置'"></strong>
+                <span x-text="stats.read_remote ? '（覆盖完整时启用）' : '（本地读取）'"></span>
+            </p>
+            <p>最近路径 <strong x-text="pathLabel(stats.path)"></strong> · 远端最近成功
+                <span x-text="stats.last_success ? new Date(stats.last_success).toLocaleString() : '暂无'"></span>
+            </p>
+            <p>混合检索 P50 / P95 <span x-text="timing(stats.total_ms)"></span>
+                · 远端请求 P50 / P95 <span x-text="timing(stats.remote_ms)"></span></p>
+            <p>回退 <span x-text="stats.fallbacks"></span> 次 · 最近原因 <span x-text="pathLabel(stats.last_reason)"></span></p>
+            <template x-for="[reason,count] of Object.entries(stats.reasons)">
+                <span class="badge" x-text="pathLabel(reason) + ' × ' + count"></span>
+            </template>
+            <p class="form-hint">仅统计本人在当前进程的最近 <span x-text="stats.samples"></span> 次检索，最多 200 次。重启后重新统计。</p>
+        </div>
+    </template>
+    <p class="alert alert-error" x-show="statsError">无法读取检索诊断。</p>
     <template x-for="ws in workspaces" :key="ws.id">
         <div class="card">
             <div class="card-header">
                 <a :href="'/ui/workspaces/' + ws.id" style="flex:1;min-width:0;color:inherit;text-decoration:none;">
                     <div style="font-weight:600;font-size:.9375rem" x-text="ws.is_personal ? 'Personal' : ws.name"></div>
                 </a>
+                <label><input type="checkbox" :checked="ws.default_search" @change="toggle(ws, $event.target)"> 我的默认检索</label>
                 <span class="badge badge-type" x-text="ws.role"></span>
             </div>
+            <template x-if="ws.coverage">
+                <div class="card-meta" x-text="'有效 ' + ws.coverage.total + ' · 远端可用 ' + ws.coverage.ready + ' · 失败 ' + ws.coverage.failed + ' · 待补 ' + ws.coverage.pending"></div>
+            </template>
             <div class="card-meta">
                 <template x-if="ws.is_personal">
                     <span style="font-size:.8125rem;color:var(--text-3)">Your private memory space</span>
@@ -44,14 +67,44 @@
 <script>
 function workspacesPage() {
     return {
-        workspaces: [],
+        workspaces: [], stats: null, statsError: false,
+        timing(ms) {
+            return ms ? ms.p50 + ' / ' + ms.p95 + ' ms' : '暂无';
+        },
+        pathLabel(key) {
+            return ({unused: '暂无', remote: '远端', local: '本地', empty: '本地 · 无有效记录',
+                incomplete: '本地 · 覆盖不足', candidate: '本地 · 候选阶段', timeout: '本地 · 远端超时',
+                network: '本地 · 网络异常', invalid_response: '本地 · 无效向量',
+                input_too_long: '本地 · 输入超长', http_401: '本地 · 请检查密钥 (401)',
+                http_402: '本地 · 检查额度 (402)', http_403: '本地 · 检查权限 (403)'})[key] || (key ? '本地 · ' + key : '无');
+        },
         loading: true,
 
+        async toggle(ws, input) {
+            input.disabled = true;
+            try {
+                const r = await fetch('/api/workspaces/' + ws.id + '/default-search', {
+                    method: 'PUT', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({default_search: input.checked}),
+                });
+                if (!r.ok) { alert('无法保存，请刷新工作区列表。'); return; }
+                ws.default_search = (await r.json()).default_search;
+            } finally {
+                input.checked = ws.default_search;
+                input.disabled = false;
+            }
+        },
         async init() {
             const r = await fetch('/api/workspaces');
             const data = await r.json();
             this.workspaces = data.sort((a, b) => b.is_personal - a.is_personal);
             this.loading = false;
+            const response = await fetch('/api/search/diagnostics');
+            if (!response.ok) { this.statsError = true; return; }
+            this.stats = await response.json();
+            for (const ws of this.workspaces) {
+                ws.coverage = this.stats.workspaces.find(item => item.id === ws.id);
+            }
         },
     };
 }

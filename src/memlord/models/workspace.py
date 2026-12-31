@@ -44,6 +44,7 @@ class WorkspaceMember(Base):
         nullable=False,
     )
     role = sa.Column(sa.Text, nullable=False, server_default=WorkspaceRole.viewer)
+    default_search = sa.Column(sa.Boolean, nullable=False, server_default=sa.true())
     joined_at = sa.Column(sa.DateTime(timezone=False), server_default=sa.func.now(), nullable=False)
 
 

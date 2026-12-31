@@ -887,6 +887,7 @@ dependencies = [
     { name = "fastapi", extra = ["standard-no-fastapi-cloud-cli"] },
     { name = "fastmcp" },
     { name = "greenlet" },
+    { name = "httpx" },
     { name = "onnxruntime" },
     { name = "pgvector" },
     { name = "pydantic-settings" },
@@ -899,7 +900,6 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "alembic-autogen-check" },
-    { name = "httpx" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
@@ -919,6 +919,7 @@ requires-dist = [
     { name = "fastapi", extras = ["standard-no-fastapi-cloud-cli"], specifier = ">=0.135.1" },
     { name = "fastmcp", specifier = ">=3.1.0" },
     { name = "greenlet", specifier = ">=3.3.2" },
+    { name = "httpx", specifier = ">=0.28.1" },
     { name = "onnxruntime", specifier = ">=1.20.0" },
     { name = "pgvector", specifier = ">=0.3.0" },
     { name = "pydantic-settings", specifier = ">=2.7.0" },
@@ -931,7 +932,6 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "alembic-autogen-check" },
-    { name = "httpx" },
     { name = "pytest", specifier = "==9.*" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },

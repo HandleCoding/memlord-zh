@@ -18,6 +18,8 @@
     </p>
     <div x-data="joinPage('{{ token }}')">
         <div x-show="error" class="alert alert-error" x-text="error" style="margin-bottom:.75rem"></div>
+        <label><input type="checkbox" x-model="defaultSearch"> 加入我的默认检索</label>
+        <p class="form-hint">日志、测试或临时工作区建议取消勾选，仍可按名称查找。</p>
         <div class="form-actions">
             <button class="btn btn-primary" @click="accept()">Accept invitation</button>
             <a href="/" class="btn btn-ghost">Decline</a>
@@ -26,9 +28,9 @@
     <script>
     function joinPage(token) {
         return {
-            error: '',
+            defaultSearch: true, error: '',
             async accept() {
-                const r = await fetch('/api/workspaces/join/' + token, { method: 'POST' });
+                const r = await fetch('/api/workspaces/join/' + token + '?default_search=' + this.defaultSearch, { method: 'POST' });
                 if (r.ok) {
                     window.location.href = '/ui/workspaces/' + (await r.json()).id;
                 } else {

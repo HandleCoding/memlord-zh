@@ -29,7 +29,7 @@ pgvector" width="100%">
 
 - 🔍 **Hybrid search** — BM25 (full-text) + vector KNN (pgvector) fused via Reciprocal Rank Fusion
 - 📂 **Multi-user** — each user sees only their own memories; workspaces for shared team knowledge
-- 🛠️ **11 MCP tools** — store, retrieve, recall, list, search by tag, get, update, delete, move, list workspaces, dream report
+- 🛠️ **15 MCP tools** — store, retrieve, recall, list, search by tag, get, update, delete, move, list/create/update workspaces, read/propose policies, dream report
 - 💤 **Dreaming** — a guided consolidation pass (`dream` MCP prompt + `dream_report` tool): finds near-duplicate and conflicting memories, merges them into insights non-destructively, driven by the client LLM
 - 🌐 **Web UI** — browse, search, edit and delete memories in the browser; export/import JSON
 - 🔒 **OAuth 2.1** — full in-process authorization server, always enabled
@@ -139,28 +139,25 @@ All settings use the `MEMLORD_` prefix. See [`.env.example`](.env.example) for t
 By default Memlord embeds everything with the bundled ONNX model
 (`paraphrase-multilingual-MiniLM-L12-v2`, 384-d) — same as upstream.
 
-You can also point at an OpenAI-compatible embeddings API (e.g. SiliconFlow
-`BAAI/bge-m3`). Local vectors are **always** written; remote vectors go into the
-nullable `embedding_remote` column (1024-d). Store and search prefer remote when
-it is configured and healthy, and fall back to local on failure/timeout.
+Remote processing is opt-in across **all** workspaces. Configure a dedicated
+OpenAI-compatible embeddings endpoint and inject its key from your secret store.
+Local vectors continue to drive duplicate detection. Remote candidates live in
+a separate column with model, input version and memory revision. Legacy vectors
+remain untouched. See the [deployment and rollback guide](deploy/shared-memory.md).
 
 ```bash
 MEMLORD_EMBEDDING_PROVIDER=openai_compatible
-MEMLORD_EMBEDDING_BASE_URL=https://api.siliconflow.cn/v1
-MEMLORD_EMBEDDING_API_KEY=sk-...
-MEMLORD_EMBEDDING_MODEL=BAAI/bge-m3
+MEMLORD_EMBEDDING_BASE_URL=https://litellm.example.com/v1
+MEMLORD_EMBEDDING_MODEL=mistral-embed
 MEMLORD_EMBEDDING_DIM=1024
+MEMLORD_EMBEDDING_READ_REMOTE=false
 ```
 
-After enabling remote on an existing database, run migrations then re-embed:
-
-```bash
-alembic upgrade head
-uv run python scripts/reembed.py
-```
-
-Changing `MEMLORD_EMBEDDING_DIM` requires a new migration (the pgvector column
-size is fixed).
+With `MEMLORD_EMBEDDING_API_KEY` supplied, run `alembic upgrade head` and
+`uv run python scripts/reembed.py`. Check coverage in Workspaces. Set
+`MEMLORD_EMBEDDING_READ_REMOTE=true` to enable remote search on fully covered
+queries. A failed request falls back to MiniLM without retry. To stop all remote
+calls, set `MEMLORD_EMBEDDING_PROVIDER=local` and restart.
 
 ### Hybrid fusion tuning
 
@@ -293,7 +290,10 @@ Python 应用进程完全用不到它。把词表打进应用镜像既不生效�
 | `update_memory`   | Update content, type, tags, metadata, or expiry by name (and optionally rename) |
 | `delete_memory`   | Delete by name                                                          |
 | `move_memory`     | Move a memory to a different workspace (disabled while the policy is enforced) |
-| `list_workspaces` | List workspaces you are a member of (including personal)                |
+| `list_workspaces` | Discover all memberships including those excluded from default searches |
+| `create_workspace` | Create a workspace with its initial policy and your default search setting |
+| `update_workspace` | Set your search preference or edit owner-managed details by ID |
+| `update_memory_policy` | Propose a draft for owner review in the Web UI |
 | `get_memory_policy` | Read the workspace's memory-usage policy and its current `version`    |
 | `dream_report`    | Read-only consolidation candidates: similar memory pairs, expired and expiring-soon memories |
 
@@ -301,7 +301,9 @@ The `dream` MCP prompt walks the client LLM through a full consolidation pass ov
 `dream_report` output: classify similar pairs (duplicate / complementary / conflict), merge
 into `insight` memories, retire superseded ones via `expires_at` — never destructively.
 
-Workspace management (create, invite, join, leave) is handled via the Web UI.
+Invite, join, leave and workspace deletion remain web-only. Retrieve, recall, list
+and tag queries default to the caller's checked workspaces. Use `workspace` for
+a single accessible workspace. Exact reads and writes default to personal.
 
 ### 📜 Workspace memory policy
 

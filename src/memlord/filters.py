@@ -1,7 +1,19 @@
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 
+from memlord.config import settings
 from memlord.models import Memory
 from memlord.utils.dt import utcnow
+
+INPUT_VERSION = 1
+
+
+def current_embedding():
+    return and_(
+        Memory.embedding_candidate.isnot(None),
+        Memory.embedding_model == settings.embedding_model,
+        Memory.embedding_input_version == INPUT_VERSION,
+        Memory.embedding_revision == Memory.revision,
+    ).is_(True)
 
 
 def not_expired(model=Memory):

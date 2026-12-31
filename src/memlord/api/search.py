@@ -1,13 +1,14 @@
-from fastapi import APIRouter
-from sqlalchemy import select
+from fastapi import APIRouter, HTTPException
+from sqlalchemy import func, select
 
 from memlord.config import settings
 from memlord.dao import MemoryDao
 from memlord.dao.workspace import WorkspaceDao
 from memlord.db import APISessionDep
+from memlord.filters import current_embedding, not_expired
 from memlord.models import Memory
 from memlord.schemas.api import SearchItem, SearchResponse
-from memlord.search import hybrid_search
+from memlord.search import diagnostics, hybrid_search
 from memlord.ui.utils import APIUserDep
 
 router = APIRouter(prefix="/search")
@@ -18,16 +19,21 @@ async def search(
     s: APISessionDep,
     user: APIUserDep,
     q: str = "",
+    workspace: str | None = None,
     similarity_threshold: float = settings.sim_threshold,
 ) -> SearchResponse:
     if not q:
         return SearchResponse(results=[], query=q)
 
-    workspace_ids = await WorkspaceDao(s, user.id).get_accessible_workspace_ids()
+    try:
+        workspace_ids = await WorkspaceDao(s, user.id).search_ids(workspace)
+    except ValueError as e:
+        raise HTTPException(404, "Workspace not found") from e
     raw = await hybrid_search(
         s,
         query=q,
         workspace_ids=workspace_ids,
+        user_id=user.id,
         limit=20,
         similarity_threshold=similarity_threshold,
     )
@@ -59,3 +65,37 @@ async def search(
     ]
 
     return SearchResponse(results=results, query=q)
+
+
+@router.get("/diagnostics")
+async def search_diagnostics(s: APISessionDep, user: APIUserDep) -> dict:
+    workspaces = await WorkspaceDao(s, user.id).list_workspaces()
+    rows = await s.execute(
+        select(
+            Memory.workspace_id,
+            func.count(),
+            func.count().filter(current_embedding()),
+            func.count().filter(
+                ~current_embedding(),
+                Memory.embedding_error.isnot(None),
+                Memory.embedding_error_model == settings.embedding_model,
+            ),
+        )
+        .where(Memory.workspace_id.in_([w.id for w in workspaces]), not_expired())
+        .group_by(Memory.workspace_id)
+    )
+    counts = {wid: (total, ready, failed) for wid, total, ready, failed in rows}
+    result = diagnostics(user.id)
+    result["workspaces"] = []
+    for ws in workspaces:
+        total, ready, failed = counts.get(ws.id, (0, 0, 0))
+        result["workspaces"].append(
+            {
+                "id": ws.id,
+                "total": total,
+                "ready": ready,
+                "failed": failed,
+                "pending": total - ready - failed,
+            }
+        )
+    return result

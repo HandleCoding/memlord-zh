@@ -46,3 +46,10 @@ class UpdatePolicyRequest(Schema):
     expected_version: int
     current_password: str
     totp_code: str | None = None
+    draft_id: int | None = None
+
+
+class DraftReceipt(Schema):
+    id: int
+    status: str
+    review_url: str

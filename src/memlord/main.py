@@ -12,6 +12,7 @@ from memlord.api import router as api_router
 from memlord.config import settings
 from memlord.dao.policy import PolicyError
 from memlord.db import session
+from memlord.embeddings import embed, embedding_pool
 from memlord.server import mcp
 from memlord.ui import router as ui_router
 
@@ -22,13 +23,11 @@ mcp_app = mcp.http_app(path="/mcp")
 async def lifespan(app: FastAPI):
     # Warm up the ONNX embedding model so the first search is not slow.
     try:
-        from memlord.embeddings import embed  # noqa: PLC0415 - lazy, failure must not block startup
-
         await embed("warmup 预热")
         logging.getLogger(__name__).info("embedding model warmed up")
     except Exception:  # pragma: no cover
         logging.getLogger(__name__).exception("embedding warmup failed")
-    async with mcp_app.lifespan(mcp_app):
+    async with embedding_pool(), mcp_app.lifespan(mcp_app):
         yield
 
 

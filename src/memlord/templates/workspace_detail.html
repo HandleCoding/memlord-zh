@@ -2,7 +2,7 @@
 {% block title %}Workspace — Memlord{% endblock %}
 {% block content %}
 
-<div x-data="workspaceDetailPage({{ workspace_id }}, {{ 'true' if user.totp_enabled else 'false' }})" x-init="init()">
+<div x-data="workspaceDetailPage({{ workspace_id }}, {{ 'true' if user.totp_enabled else 'false' }})">
 
     <div class="breadcrumb">
         <a href="/ui/workspaces" class="btn btn-ghost btn-sm">← Workspaces</a>
@@ -86,7 +86,20 @@
                     </template>
                     <template x-if="ws.role === 'owner'">
                         <div>
-                            <textarea class="form-textarea" x-model="editPolicy" rows="16" style="margin-bottom:.75rem"></textarea>
+                            <template x-for="d in drafts" :key="d.id">
+                                <details :open="requestedDraft === String(d.id)">
+                                    <summary x-text="'待审草案 #' + d.id + ' · 基于 v' + d.expected_version + ' · ' + d.reason"></summary>
+                                    <p x-text="'有效期至 ' + new Date(d.expires_at + 'Z').toLocaleString()"></p>
+                                    <pre class="meta-json" style="white-space:pre-wrap" x-text="d.diff"></pre>
+                                    <button class="btn btn-primary btn-sm" @click="selectDraft(d)">审阅完整草案</button>
+                                    <button class="btn btn-ghost btn-sm" @click="rejectDraft(d)">拒绝</button>
+                                </details>
+                            </template>
+                            <p x-show="requestedDraft && !drafts.some(d => String(d.id) === requestedDraft)">该草案已失效或处理完毕。</p>
+                            <p x-show="selected">正在审阅草案 #<span x-text="selected?.id"></span>
+                                <button class="btn btn-ghost btn-sm" @click="selectDraft(null)">返回正式规范</button>
+                            </p>
+                            <textarea class="form-textarea" :readonly="!!selected" x-model="editPolicy" rows="16" style="margin-bottom:.75rem"></textarea>
                             <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">
                                 <input class="form-input" type="password" x-model="policyPassword"
                                        placeholder="Your password" autocomplete="current-password" style="width:auto;flex:1">
@@ -94,7 +107,7 @@
                                     <input class="form-input" type="text" x-model="policyTotp" inputmode="numeric"
                                            placeholder="2FA code" autocomplete="one-time-code" style="width:8rem">
                                 </template>
-                                <button class="btn btn-primary btn-sm" @click="savePolicy()">Save new version</button>
+                                <button class="btn btn-primary btn-sm" @click="savePolicy()" x-text="selected ? '批准并发布草案 #' + selected.id : 'Save new version'">Save new version</button>
                             </div>
                             <p class="form-hint" style="margin-top:.5rem">
                                 Changing the policy requires your password, so agents using your API key or OAuth token cannot change it.
@@ -171,7 +184,7 @@ function workspaceDetailPage(workspaceId, totpEnabled) {
     const params = new URLSearchParams(window.location.search);
     return {
         ws: null,
-        policy: null,
+        policy: null, drafts: [], selected: null, requestedDraft: params.get('draft'),
         editPolicy: '',
         policyPassword: '',
         policyTotp: '',
@@ -203,7 +216,22 @@ function workspaceDetailPage(workspaceId, totpEnabled) {
             const r = await fetch('/api/workspaces/' + workspaceId + '/policy');
             if (!r.ok) return;
             this.policy = await r.json();
-            this.editPolicy = this.policy.body;
+            this.selectDraft(null);
+            if (this.ws.role !== 'owner') return;
+            const drafts = await fetch('/api/workspaces/' + workspaceId + '/policy/drafts');
+            if (!drafts.ok) { this.errorMsg = '无法加载草案'; return; }
+            this.drafts = await drafts.json();
+        },
+        selectDraft(d) {
+            this.selected = d;
+            this.editPolicy = d ? d.body : this.policy.body;
+            this.policyPassword = this.policyTotp = '';
+        },
+        async rejectDraft(d) {
+            const r = await fetch('/api/workspaces/' + workspaceId + '/policy/drafts/' + d.id, {method: 'DELETE'});
+            if (!r.ok) { this.errorMsg = '草案处理失败，请刷新页面。'; return; }
+            if (this.selected?.id === d.id) this.selectDraft(null);
+            this.drafts = this.drafts.filter(item => item.id !== d.id);
         },
 
         async savePolicy() {
@@ -211,7 +239,7 @@ function workspaceDetailPage(workspaceId, totpEnabled) {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    body: this.editPolicy, expected_version: this.policy.version,
+                    body: this.editPolicy, draft_id: this.selected?.id, expected_version: this.policy.version,
                     current_password: this.policyPassword, totp_code: this.policyTotp || null,
                 }),
             });
@@ -219,7 +247,7 @@ function workspaceDetailPage(workspaceId, totpEnabled) {
             this.policyTotp = '';
             if (r.ok) {
                 this.policy = await r.json();
-                this.editPolicy = this.policy.body;
+                this.drafts = []; this.selectDraft(null);
                 this.successMsg = 'Policy saved as v' + this.policy.version + '.';
                 this.errorMsg = '';
             } else if (r.status === 409) {
@@ -231,6 +259,7 @@ function workspaceDetailPage(workspaceId, totpEnabled) {
         },
 
         async rename() {
+            if (!confirm('改名后旧名称将失效，请同步更新调用该名称的客户端和自动化。确认改名？')) return;
             const r = await fetch('/api/workspaces/' + workspaceId + '/rename', {
                 method: 'PUT',
                 headers: { 'Content-Type': 'application/json' },
