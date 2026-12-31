@@ -47,24 +47,18 @@ async def list_memories(
 
     ws_dao = WorkspaceDao(s, user.id)
     workspaces = await ws_dao.list_workspaces()
-    workspace_ids = [ws.id for ws in workspaces]
-
-    if body.workspace == "__personal__":
-        personal = next((ws for ws in workspaces if ws.is_personal), None)
-        access_filter = (
-            Memory.workspace_id == personal.id if personal else Memory.workspace_id.in_([])
-        )
-    elif body.workspace:
-        ws_obj = next((ws for ws in workspaces if ws.name == body.workspace), None)
-        access_filter = (
-            Memory.workspace_id == ws_obj.id
-            if ws_obj is not None
-            else Memory.workspace_id.in_(workspace_ids)
-        )
+    if body.workspace:
+        workspaces = [
+            ws
+            for ws in workspaces
+            if (ws.is_personal if body.workspace == "__personal__" else ws.name == body.workspace)
+        ]
+        if not workspaces:
+            raise HTTPException(404, "Workspace not found")
     else:
-        access_filter = Memory.workspace_id.in_(workspace_ids)
-
-    q = select(*_COLS).where(access_filter, not_expired())
+        workspaces = [ws for ws in workspaces if ws.default_search]
+    workspace_ids = [ws.id for ws in workspaces]
+    q = select(*_COLS).where(Memory.workspace_id.in_(workspace_ids), not_expired())
 
     if body.memory_type:
         q = q.where(Memory.memory_type == MemoryType(body.memory_type))

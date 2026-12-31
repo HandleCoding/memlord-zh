@@ -37,16 +37,18 @@ async def list_memories(
     page_size: int = Field(10, ge=1, le=100),
     memory_type: MemoryType | None = None,
     tag: str | None = Field(None, description="Case-insensitive exact match on a single tag name"),
+    workspace: str | None = None,
     s: AsyncSession = MCPSessionDep,  # type: ignore[assignment]
     uid: int = MCPUserDep,  # type: ignore[assignment]
 ) -> MemoryPage:
     """
-    Browse all memories ordered by creation date (newest first).
+    Browse memories ordered by creation date (newest first).
     Returns full content for each memory. Use to enumerate or audit without a specific query.
+    Omit workspace for your default scope or specify one accessible name.
     """
     offset = (page - 1) * page_size
 
-    workspace_ids = await WorkspaceDao(s, uid).get_accessible_workspace_ids()
+    workspace_ids = await WorkspaceDao(s, uid).search_ids(workspace)
     q = (
         select(*_COLS)
         .join(Workspace, Memory.workspace_id == Workspace.id)

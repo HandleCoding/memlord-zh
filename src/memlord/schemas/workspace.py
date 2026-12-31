@@ -17,6 +17,7 @@ class WorkspaceInfo(Schema):
     role: WorkspaceRole
     member_count: int
     is_personal: bool
+    default_search: bool = True
 
 
 class WorkspaceMemberInfo(Schema):
@@ -32,7 +33,12 @@ class WorkspaceDetailResponse(Schema):
     members: list[WorkspaceMemberInfo]
 
 
+class SearchPreference(Schema):
+    default_search: bool
+
+
 class CreateWorkspaceRequest(Schema):
+    default_search: bool = True
     name: str
     description: str | None = None
 

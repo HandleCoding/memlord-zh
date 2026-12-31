@@ -18,6 +18,7 @@ _WS_COLS = (
     Workspace.description,
     Workspace.is_personal,
     WorkspaceMember.role,
+    WorkspaceMember.default_search,
 )
 
 
@@ -36,7 +37,12 @@ class WorkspaceDao:
             )
         )
 
-    async def create(self, name: str, description: str | None = None) -> WorkspaceInfo:
+    async def create(
+        self, name: str, description: str | None = None, default_search: bool = True
+    ) -> WorkspaceInfo:
+        name = name.strip()
+        if not name or name.startswith("__personal_"):
+            raise ValueError("Workspace name unavailable")
         workspace_id = await self._s.scalar(
             insert(Workspace)
             .values(
@@ -50,7 +56,10 @@ class WorkspaceDao:
         assert workspace_id is not None
         await self._s.execute(
             insert(WorkspaceMember).values(
-                workspace_id=workspace_id, user_id=self._uid, role=WorkspaceRole.owner
+                workspace_id=workspace_id,
+                user_id=self._uid,
+                role=WorkspaceRole.owner,
+                default_search=default_search,
             )
         )
         await self._create_default_policy(workspace_id)
@@ -61,6 +70,7 @@ class WorkspaceDao:
             role=WorkspaceRole.owner,
             member_count=1,
             is_personal=False,
+            default_search=default_search,
         )
 
     async def create_personal(self) -> WorkspaceInfo:
@@ -89,32 +99,10 @@ class WorkspaceDao:
 
     async def get_personal(self) -> WorkspaceInfo:
         """Return the personal workspace for self._uid. Raises if not found."""
-        row = (
-            (
-                await self._s.execute(
-                    select(
-                        Workspace.id,
-                        Workspace.name,
-                        Workspace.description,
-                    ).where(
-                        Workspace.created_by == self._uid,
-                        Workspace.is_personal.is_(True),
-                    )
-                )
-            )
-            .mappings()
-            .one_or_none()
-        )
-        if row is None:
+        ws = await self.get_by_name(f"__personal_{self._uid}__")
+        if ws is None or not ws.is_personal:
             raise ValueError(f"Personal workspace not found for user {self._uid}")
-        return WorkspaceInfo(
-            id=row["id"],
-            name=row["name"],
-            description=row["description"],
-            role=WorkspaceRole.owner,
-            member_count=1,
-            is_personal=True,
-        )
+        return ws
 
     async def can_write(self, workspace_id: int) -> bool:
         """True if self._uid has owner or editor role in the workspace."""
@@ -140,9 +128,12 @@ class WorkspaceDao:
         workspace_id: int,
         user_id: int,
         role: WorkspaceRole = WorkspaceRole.viewer,
+        default_search: bool = True,
     ) -> None:
         await self._s.execute(
-            insert(WorkspaceMember).values(workspace_id=workspace_id, user_id=user_id, role=role)
+            insert(WorkspaceMember).values(
+                workspace_id=workspace_id, user_id=user_id, role=role, default_search=default_search
+            )
         )
 
     async def remove_member(self, workspace_id: int, user_id: int) -> None:
@@ -171,114 +162,82 @@ class WorkspaceDao:
         rows = await self._s.scalars(q)
         return list(rows)
 
-    async def list_workspaces(self) -> list[WorkspaceInfo]:
-        member_count_subq = (
+    async def search_ids(self, workspace: str | None = None) -> list[int]:
+        if workspace is not None:
+            ws = await self.get_by_name(workspace)
+            if ws is None:
+                raise ValueError(f"Workspace {workspace!r} not found")
+            return [ws.id]
+        return list(
+            await self._s.scalars(
+                select(WorkspaceMember.workspace_id).where(
+                    WorkspaceMember.user_id == self._uid, WorkspaceMember.default_search
+                )
+            )
+        )
+
+    def _directory(self):
+        member_count = (
             select(sa.func.count())
             .where(WorkspaceMember.workspace_id == Workspace.id)
             .correlate(Workspace)
             .scalar_subquery()
         )
-        rows = (
-            (
-                await self._s.execute(
-                    select(
-                        Workspace.id,
-                        Workspace.name,
-                        Workspace.description,
-                        Workspace.is_personal,
-                        WorkspaceMember.role,
-                        member_count_subq.label("member_count"),
-                    )
-                    .join(WorkspaceMember, WorkspaceMember.workspace_id == Workspace.id)
-                    .where(WorkspaceMember.user_id == self._uid)
-                    .order_by(Workspace.name)
-                )
-            )
-            .mappings()
-            .all()
+        return (
+            select(*_WS_COLS, member_count.label("member_count"))
+            .join(WorkspaceMember, WorkspaceMember.workspace_id == Workspace.id)
+            .where(WorkspaceMember.user_id == self._uid)
         )
-        return [
-            WorkspaceInfo(
-                id=row["id"],
-                name=row["name"],
-                description=row["description"],
-                role=row["role"],
-                member_count=row["member_count"],
-                is_personal=row["is_personal"],
-            )
-            for row in rows
-        ]
+
+    async def list_workspaces(self) -> list[WorkspaceInfo]:
+        rows = await self._s.execute(self._directory().order_by(Workspace.name))
+        return [WorkspaceInfo(**row) for row in rows.mappings()]
 
     async def get_by_name(self, name: str) -> WorkspaceInfo | None:
-        """Find a workspace by name among workspaces accessible to self._uid."""
-        member_count_subq = (
-            select(sa.func.count())
-            .where(WorkspaceMember.workspace_id == Workspace.id)
-            .correlate(Workspace)
-            .scalar_subquery()
-        )
-        q = (
-            select(
-                Workspace.id,
-                Workspace.name,
-                Workspace.description,
-                Workspace.is_personal,
-                WorkspaceMember.role,
-                member_count_subq.label("member_count"),
-            )
-            .join(WorkspaceMember, WorkspaceMember.workspace_id == Workspace.id)
-            .where(
-                Workspace.name == name,
-                WorkspaceMember.user_id == self._uid,
-            )
-        )
-        row = (await self._s.execute(q)).mappings().one_or_none()
-        if row is None:
-            return None
-        return WorkspaceInfo(**row)
+        rows = await self._s.execute(self._directory().where(Workspace.name == name))
+        row = rows.mappings().one_or_none()
+        return WorkspaceInfo(**row) if row else None
 
     async def get_by_id_for_user(self, workspace_id: int) -> WorkspaceInfo | None:
-        member_count_subq = (
-            select(sa.func.count())
-            .where(WorkspaceMember.workspace_id == workspace_id)
-            .scalar_subquery()
-        )
-        row = (
-            (
-                await self._s.execute(
-                    select(
-                        Workspace.id,
-                        Workspace.name,
-                        Workspace.description,
-                        Workspace.is_personal,
-                        WorkspaceMember.role,
-                        member_count_subq.label("member_count"),
-                    )
-                    .join(WorkspaceMember, WorkspaceMember.workspace_id == Workspace.id)
-                    .where(
-                        Workspace.id == workspace_id,
-                        WorkspaceMember.user_id == self._uid,
-                    )
+        rows = await self._s.execute(self._directory().where(Workspace.id == workspace_id))
+        row = rows.mappings().one_or_none()
+        return WorkspaceInfo(**row) if row else None
+
+    async def update_settings(
+        self,
+        workspace_id: int,
+        new_name: str | None = None,
+        description: str | None = None,
+        default_search: bool | None = None,
+    ) -> WorkspaceInfo:
+        ws = await self.get_by_id_for_user(workspace_id)
+        if ws is None:
+            raise ValueError("Workspace not found")
+        if (new_name is not None or description is not None) and ws.role != WorkspaceRole.owner:
+            raise PermissionError("Only the owner can edit workspace details")
+        if new_name is not None:
+            await self.rename(workspace_id, new_name.strip())
+        if description is not None:
+            await self.update_description(workspace_id, description.strip() or None)
+        if default_search is not None:
+            await self._s.execute(
+                update(WorkspaceMember)
+                .where(
+                    WorkspaceMember.workspace_id == workspace_id,
+                    WorkspaceMember.user_id == self._uid,
                 )
+                .values(default_search=default_search)
             )
-            .mappings()
-            .one_or_none()
-        )
-        if row is None:
-            return None
-        return WorkspaceInfo(
-            id=row["id"],
-            name=row["name"],
-            description=row["description"],
-            role=row["role"],
-            member_count=row["member_count"],
-            is_personal=row["is_personal"],
-        )
+        updated = await self.get_by_id_for_user(workspace_id)
+        assert updated is not None
+        return updated
 
     async def rename(self, workspace_id: int, name: str) -> None:
-        role = await self.get_role(workspace_id, self._uid)
-        if role != WorkspaceRole.owner:
+        ws = await self.get_by_id_for_user(workspace_id)
+        if ws is None or ws.role != WorkspaceRole.owner:
             raise ValueError("Only the owner can rename a workspace")
+        if ws.is_personal or not name or name.startswith("__personal_"):
+            raise ValueError("Workspace name unavailable")
         await self._s.execute(
             update(Workspace).where(Workspace.id == workspace_id).values(name=name)
         )
@@ -365,7 +324,7 @@ class WorkspaceDao:
             .one_or_none()
         )
 
-    async def use_invite(self, token: str) -> WorkspaceInfo:
+    async def use_invite(self, token: str, default_search: bool = True) -> WorkspaceInfo:
         row = await self.get_invite(token)
         if row is None:
             raise ValueError("Invalid invite token")
@@ -384,7 +343,9 @@ class WorkspaceDao:
             .where(WorkspaceInvite.id == token)
             .values(used_by=self._uid, used_at=utcnow())
         )
-        await self.add_member(workspace_id, self._uid, role=WorkspaceRole(row["role"]))
+        await self.add_member(
+            workspace_id, self._uid, role=WorkspaceRole(row["role"]), default_search=default_search
+        )
 
         ws_info = await self.get_by_id_for_user(workspace_id)
         assert ws_info is not None

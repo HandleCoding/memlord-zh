@@ -197,8 +197,23 @@ async def test_cross_workspace_move_refused(session, user_id, workspace_id):
 
 async def test_mcp_cannot_change_policy(mcp_client):
     names = {t.name for t in await mcp_client.list_tools()}
-    assert "get_memory_policy" in names
-    assert not any("policy" in n and n != "get_memory_policy" for n in names)
+    assert {n for n in names if "policy" in n} == {"get_memory_policy", "update_memory_policy"}
+    before = (await mcp_client.call_tool("get_memory_policy", {})).data
+    personal = next(
+        w for w in (await mcp_client.call_tool("list_workspaces", {})).data if w.is_personal
+    )
+    with pytest.raises(ToolError):
+        await mcp_client.call_tool(
+            "update_memory_policy",
+            {
+                "workspace_id": personal.id,
+                "expected_version": before.version,
+                "body": "unauthorized",
+                "reason": "test",
+                "approved": True,
+            },
+        )
+    assert (await mcp_client.call_tool("get_memory_policy", {})).data == before
 
 
 async def test_only_owner_can_change_policy(session, user_id):

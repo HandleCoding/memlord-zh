@@ -1,13 +1,15 @@
 import logging
+from datetime import timedelta
+from difflib import unified_diff
 
-from sqlalchemy import select, update
+from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from memlord.config import settings
 from memlord.dao.workspace import WorkspaceDao
 from memlord.models.workspace import Workspace
-from memlord.models.workspace_policy import WorkspacePolicy
-from memlord.schemas.policy import PolicyInfo, PolicyStructured
+from memlord.models.workspace_policy import PolicyDraft, WorkspacePolicy
+from memlord.schemas.policy import DraftReceipt, PolicyInfo, PolicyStructured, UpdatePolicyRequest
 from memlord.schemas.workspace import WorkspaceRole
 from memlord.utils.dt import utcnow
 
@@ -21,7 +23,7 @@ class PolicyError(Exception):
     Conflict codes (stale policy_version / revision) map to HTTP 409, the rest to 400.
     """
 
-    CONFLICT_CODES = frozenset({"policy_version_mismatch", "revision_conflict"})
+    CONFLICT_CODES = frozenset({"policy_version_mismatch", "revision_conflict", "draft_conflict"})
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(f"{code}: {message}")
@@ -117,7 +119,9 @@ class PolicyDao:
             )
         return current
 
-    async def update(self, workspace_id: int, body: str, expected_version: int) -> PolicyInfo:
+    async def update(
+        self, workspace_id: int, body: str, expected_version: int, *, draft_id: int | None = None
+    ) -> PolicyInfo:
         """Replace the policy text and bump its version (compare-and-swap on version).
 
         Callers must authenticate the policy manager separately (see
@@ -147,4 +151,116 @@ class PolicyDao:
                 "policy_version_mismatch",
                 f"Policy is no longer at version {expected_version}; reload and retry",
             )
+        if draft_id is not None:
+            await self._s.execute(
+                update(PolicyDraft)
+                .where(PolicyDraft.id == draft_id)
+                .values(status="approved", body=None, reason=None)
+            )
+        await self._s.execute(
+            update(PolicyDraft)
+            .where(
+                PolicyDraft.workspace_id == workspace_id,
+                PolicyDraft.status == "pending",
+                PolicyDraft.expected_version < version,
+            )
+            .values(status="superseded", body=None, reason=None)
+        )
         return await self.get(workspace_id)
+
+    async def propose(
+        self, workspace_id: int, expected_version: int, body: str, reason: str
+    ) -> DraftReceipt:
+        if await self._ws_dao.get_role(workspace_id, self._uid) != WorkspaceRole.owner:
+            raise PermissionError("Only the owner can propose a policy")
+        if not body.strip() or not reason.strip():
+            raise ValueError("Provide the full policy and reason")
+        await self.check_write(workspace_id, expected_version)
+        await self.expire_drafts()
+        draft_id = await self._s.scalar(
+            insert(PolicyDraft)
+            .values(
+                workspace_id=workspace_id,
+                proposer_id=self._uid,
+                expected_version=expected_version,
+                body=body.strip(),
+                reason=reason.strip(),
+                expires_at=utcnow() + timedelta(days=7),
+            )
+            .returning(PolicyDraft.id)
+        )
+        return DraftReceipt(
+            id=draft_id,
+            status="pending",
+            review_url=f"{settings.base_url.rstrip('/')}/ui/workspaces/{workspace_id}?draft={draft_id}",
+        )
+
+    async def expire_drafts(self) -> None:
+        await self._s.execute(
+            update(PolicyDraft)
+            .where(PolicyDraft.status == "pending", PolicyDraft.expires_at <= utcnow())
+            .values(status="expired", body=None, reason=None)
+        )
+
+    async def pending(self, workspace_id: int) -> list[dict]:
+        if await self._ws_dao.get_role(workspace_id, self._uid) != WorkspaceRole.owner:
+            raise PermissionError("Owner required")
+        await self.expire_drafts()
+        current = await self.get(workspace_id)
+        drafts = await self._s.scalars(
+            select(PolicyDraft)
+            .where(
+                PolicyDraft.workspace_id == workspace_id,
+                PolicyDraft.status == "pending",
+                PolicyDraft.expected_version == current.version,
+                PolicyDraft.proposer_id == self._uid,
+            )
+            .order_by(PolicyDraft.id.desc())
+        )
+        return [
+            {
+                "id": d.id,
+                "expected_version": d.expected_version,
+                "body": d.body,
+                "reason": d.reason,
+                "expires_at": d.expires_at,
+                "diff": "\n".join(
+                    unified_diff(
+                        current.body.split("\n"),
+                        d.body.split("\n"),
+                        "current",
+                        "proposed",
+                        lineterm="",
+                    )
+                ),
+            }
+            for d in drafts
+        ]
+
+    async def resolve(
+        self, workspace_id: int, draft_id: int, *, approval: UpdatePolicyRequest | None = None
+    ) -> PolicyInfo | None:
+        if await self._ws_dao.get_role(workspace_id, self._uid) != WorkspaceRole.owner:
+            raise PermissionError("Owner required")
+        draft = await self._s.scalar(
+            select(PolicyDraft)
+            .where(
+                PolicyDraft.workspace_id == workspace_id,
+                PolicyDraft.id == draft_id,
+                PolicyDraft.proposer_id == self._uid,
+                PolicyDraft.status == "pending",
+                PolicyDraft.expires_at > utcnow(),
+            )
+            .with_for_update()
+        )
+        if draft is None:
+            raise PolicyError("draft_conflict", "Draft no longer available")
+        if approval is None:
+            draft.status = "rejected"
+            draft.body = draft.reason = None
+            return None
+        if approval.body != draft.body or approval.expected_version != draft.expected_version:
+            raise PolicyError("draft_conflict", "Review the exact draft before approving")
+        return await self.update(
+            workspace_id, draft.body, draft.expected_version, draft_id=draft_id
+        )

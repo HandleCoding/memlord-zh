@@ -23,7 +23,7 @@ from memlord.schemas import (
     WorkspaceInfo,
 )
 from memlord.schemas.api import ImportItem, ImportResult
-from memlord.schemas.workspace import WorkspaceRole
+from memlord.schemas.workspace import SearchPreference, WorkspaceRole
 from memlord.ui.utils import APIUserDep
 from memlord.utils.dt import utcnow
 
@@ -46,8 +46,12 @@ async def create_workspace(
         raise HTTPException(status_code=400, detail="Name is required")
     try:
         return await WorkspaceDao(s, user.id).create(
-            name=name, description=body.description.strip() if body.description else None
+            name=name,
+            description=body.description.strip() if body.description else None,
+            default_search=body.default_search,
         )
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
     except IntegrityError as e:
         raise HTTPException(
             status_code=409, detail=f"A workspace named '{name}' already exists"
@@ -59,9 +63,10 @@ async def use_invite(
     token: str,
     s: APISessionDep,
     user: APIUserDep,
+    default_search: bool = True,
 ) -> WorkspaceInfo:
     try:
-        return await WorkspaceDao(s, user.id).use_invite(token=token)
+        return await WorkspaceDao(s, user.id).use_invite(token=token, default_search=default_search)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -78,6 +83,18 @@ async def get_workspace(
         raise HTTPException(status_code=404, detail="Workspace not found")
     members = await dao.get_members(workspace_id)
     return WorkspaceDetailResponse(workspace=ws, members=members)
+
+
+@router.put("/{workspace_id}/default-search")
+async def set_default_search(
+    workspace_id: int, body: SearchPreference, s: APISessionDep, user: APIUserDep
+) -> WorkspaceInfo:
+    try:
+        return await WorkspaceDao(s, user.id).update_settings(
+            workspace_id, default_search=body.default_search
+        )
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from e
 
 
 @router.put("/{workspace_id}/rename", response_model=WorkspaceInfo)
@@ -325,8 +342,24 @@ async def update_policy(
         if secret is None or not pyotp.TOTP(secret).verify(code, valid_window=1):
             raise HTTPException(status_code=403, detail="Invalid authentication code")
     try:
+        if body.draft_id is not None:
+            result = await PolicyDao(s, user.id).resolve(workspace_id, body.draft_id, approval=body)
+            assert result is not None
+            return result
         return await PolicyDao(s, user.id).update(
             workspace_id, body.body.strip(), body.expected_version
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@router.get("/{workspace_id}/policy/drafts")
+async def list_drafts(workspace_id: int, s: APISessionDep, user: APIUserDep) -> list[dict]:
+    return await PolicyDao(s, user.id).pending(workspace_id)
+
+
+@router.delete("/{workspace_id}/policy/drafts/{draft_id}", status_code=204)
+async def reject_draft(
+    workspace_id: int, draft_id: int, s: APISessionDep, user: APIUserDep
+) -> None:
+    await PolicyDao(s, user.id).resolve(workspace_id, draft_id)

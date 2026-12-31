@@ -1,4 +1,4 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from sqlalchemy import select
 
 from memlord.config import settings
@@ -18,12 +18,16 @@ async def search(
     s: APISessionDep,
     user: APIUserDep,
     q: str = "",
+    workspace: str | None = None,
     similarity_threshold: float = settings.sim_threshold,
 ) -> SearchResponse:
     if not q:
         return SearchResponse(results=[], query=q)
 
-    workspace_ids = await WorkspaceDao(s, user.id).get_accessible_workspace_ids()
+    try:
+        workspace_ids = await WorkspaceDao(s, user.id).search_ids(workspace)
+    except ValueError as e:
+        raise HTTPException(404, "Workspace not found") from e
     raw = await hybrid_search(
         s,
         query=q,

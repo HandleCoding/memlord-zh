@@ -83,12 +83,12 @@
     </div>
 </div>
 
-<div x-data="memoriesPage()" x-init="init()">
+<div x-data="memoriesPage()">
 
     <div class="toolbar">
         <select class="filter-input" style="max-width:200px"
                 x-model="workspace" @change="onFilterChange()">
-            <option value="">All sources</option>
+            <option value="">我的默认检索</option>
             <template x-for="ws in workspaces" :key="ws.id">
                 <option :value="ws.is_personal ? '__personal__' : ws.name"
                         x-text="ws.is_personal ? 'Personal' : ws.name"></option>
@@ -128,7 +128,7 @@
     <template x-for="m in memories" :key="m.id">
         <div class="card" :class="m.memory_type ? 'card--' + m.memory_type : ''">
             <div x-show="m.workspace_name" style="font-size:.75rem;font-weight:600;color:#a78bfa;padding:.25rem 0 .1rem;letter-spacing:.03em">
-                <a :href="'/?workspace=' + (m.workspace_name === 'Personal' ? '__personal__' : m.workspace_name)"
+                <a :href="'/?workspace=' + encodeURIComponent(m.workspace_name === 'Personal' ? '__personal__' : m.workspace_name)"
                    style="color:inherit;text-decoration:none">⬡ <span x-text="m.workspace_name"></span></a>
             </div>
             <div class="card-header">
@@ -213,7 +213,11 @@ function memoriesPage() {
                     tag: this.tag,
                     workspace: this.workspace,
                 }),
-            }).then(r => r.json());
+            }).then(async r => {
+                if (r.ok) return r.json();
+                alert('工作区不可用或请求失败，请刷新目录后重新选择。');
+                return {items: [], total: 0, total_pages: 0};
+            });
         },
 
         onFilterChange() {

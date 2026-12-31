@@ -38,8 +38,8 @@ async def recall_memory(
     """Search memories by time expression + semantics. Returns names, metadata and a short snippet.
 
     Examples: "last week", "yesterday", "about Python last month".
-    Use get_memory(name=...) to fetch full content of a specific result.
-    Pass workspace=<name> to search only within a specific workspace.
+    Use get_memory(name=..., workspace=result.workspace) to fetch full content of a specific result.
+    Omit workspace for your default search scope. Pass workspace=<name> to search only within a specific workspace.
     """
     date_from: datetime | None = None
     date_to: datetime | None = None
@@ -61,14 +61,7 @@ async def recall_memory(
             remaining = remaining.replace(date_str, "")
         semantic_query = remaining.strip() or query
 
-    ws_dao = WorkspaceDao(s, uid)
-    if workspace is not None:
-        ws = await ws_dao.get_by_name(workspace)
-        if ws is None:
-            raise ValueError(f"Workspace {workspace!r} not found")
-        workspace_ids = [ws.id]
-    else:
-        workspace_ids = await ws_dao.get_accessible_workspace_ids()
+    workspace_ids = await WorkspaceDao(s, uid).search_ids(workspace)
     results = await hybrid_search(
         s,
         query=semantic_query,

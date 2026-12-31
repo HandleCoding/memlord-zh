@@ -2,12 +2,18 @@
 {% block title %}Memlord — Search{% endblock %}
 {% block content %}
 
-<div x-data="searchPage()" x-init="init()">
+<div x-data="searchPage()">
 
     <div class="page-header">
         <h1 class="page-title" x-text="query ? 'Search results' : 'Search'"></h1>
     </div>
 
+    <select class="filter-input" aria-label="检索范围" x-model="workspace" @change="search()" :disabled="loading">
+        <option value="">我的默认检索</option>
+        <template x-for="ws in workspaces" :key="ws.id">
+            <option :value="ws.name" x-text="ws.is_personal ? 'Personal' : ws.name"></option>
+        </template>
+    </select>
     <p class="info-bar" x-show="query && !loading">
         <span x-text="results.length + ' result' + (results.length !== 1 ? 's' : '')"></span>
         for <strong x-text="'&quot;' + query + '&quot;'"></strong>
@@ -58,12 +64,17 @@ function searchPage() {
     return {
         results: [],
         loading: false,
-        query: '{{ query }}',
+        query: {{ query | tojson }}, workspace: '', workspaces: [],
 
         async init() {
+            this.workspaces = await (await fetch('/api/workspaces')).json();
+            await this.search();
+        },
+        async search() {
             if (!this.query) return;
             this.loading = true;
-            const r = await fetch('/api/search?q=' + encodeURIComponent(this.query));
+            const r = await fetch('/api/search?q=' + encodeURIComponent(this.query) + (this.workspace ? '&workspace=' + encodeURIComponent(this.workspace) : ''));
+            if (!r.ok) { this.results = []; this.loading = false; alert('检索失败，请刷新工作区目录。'); return; }
             const data = await r.json();
             this.results = data.results;
             this.loading = false;

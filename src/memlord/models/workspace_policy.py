@@ -29,3 +29,21 @@ class WorkspacePolicy(Base):
     updated_at = sa.Column(
         sa.DateTime(timezone=False), server_default=sa.func.now(), nullable=False
     )
+
+
+class PolicyDraft(Base):
+    __tablename__ = "policy_drafts"
+
+    id = sa.Column(sa.Integer, primary_key=True)
+    workspace_id = sa.Column(
+        sa.Integer, sa.ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    proposer_id = sa.Column(
+        sa.Integer, sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    expected_version = sa.Column(sa.Integer, nullable=False)
+    body = sa.Column(sa.Text)
+    reason = sa.Column(sa.Text)
+    status = sa.Column(sa.Text, nullable=False, server_default="pending")
+    created_at = sa.Column(sa.DateTime, nullable=False, server_default=sa.func.now())
+    expires_at = sa.Column(sa.DateTime, nullable=False)
